@@ -5,11 +5,16 @@ import pytest
 
 from cgl.conformal.grade_dist import masks_to_grades, quantile_interval as gd_quantile_interval
 from cgl.conformal.ordinal_crc import (
+    assert_c1_contiguity,
     assert_c2_point_coverage,
+    assert_c3_nestedness,
     calibration_intervals,
     check_c1_contiguity,
     check_c2_point_coverage,
     check_c3_nestedness,
+    empirical_risk_report,
+    mondrian_by_condition,
+    mondrian_by_grade,
     ordinal_crc_calibrate,
     point_grade_from_samples,
     quantile_interval_from_samples,
@@ -102,3 +107,73 @@ def test_grade_distribution_from_masks_to_interval():
     assert grades == [0, 4, 4]
     l, u = gd_quantile_interval(grades, 0.9, yhat=4)
     assert l <= 4 <= u
+
+
+def test_assert_c1_c2_c3_helpers():
+    assert_c1_contiguity(2, 4)
+    with pytest.raises(AssertionError, match="C1"):
+        assert_c1_contiguity(4, 2)
+    assert_c3_nestedness([[(1, 2)], [(0, 3)]])
+    with pytest.raises(AssertionError, match="C3"):
+        assert_c3_nestedness([[(1, 2)], [(2, 3)]])
+
+
+def test_per_grade_and_per_condition_risk_report_vs_alpha():
+    rng = np.random.default_rng(12)
+    n = 300
+    y_true = rng.integers(0, 6, size=n)
+    conditions = ["clean" if i % 2 == 0 else "dirty" for i in range(n)]
+    grades_by_sample = []
+    yhats = []
+    for y in y_true:
+        g = np.clip(np.round(y + rng.normal(0.0, 0.7, size=10)), 0, 5).astype(int).tolist()
+        grades_by_sample.append(g)
+        yhats.append(point_grade_from_samples(g))
+    alpha = 0.10
+    res = ordinal_crc_calibrate(
+        grades_by_sample,
+        y_true.tolist(),
+        yhats,
+        alpha=alpha,
+        beta=1.0,
+        conditions=conditions,
+    )
+    assert res.marginal_risk <= alpha + 1e-9
+    assert set(res.per_condition_risk) == {"clean", "dirty"}
+    assert set(res.per_grade_risk)
+    report = res.risk_report()
+    assert report["alpha"] == alpha
+    assert "marginal_risk" in report
+    assert report["per_grade_risk_vs_alpha"]
+    assert report["per_condition_risk_vs_alpha"]
+    l, u = calibration_intervals(grades_by_sample, yhats, res.lambda_hat)
+    standalone = empirical_risk_report(
+        y_true.tolist(), l.tolist(), u.tolist(), beta=1.0, alpha=alpha, conditions=conditions
+    )
+    assert standalone["marginal_risk"] == pytest.approx(res.marginal_risk)
+    assert standalone["per_condition_risk"] == pytest.approx(res.per_condition_risk)
+
+
+def test_mondrian_by_grade_and_condition():
+    rng = np.random.default_rng(13)
+    n = 600
+    y_true = rng.integers(0, 6, size=n)
+    conditions = ["clean" if i % 2 == 0 else "dirty" for i in range(n)]
+    grades_by_sample = []
+    yhats = []
+    for y in y_true:
+        g = np.clip(np.round(y + rng.normal(0.0, 0.6, size=10)), 0, 5).astype(int).tolist()
+        grades_by_sample.append(g)
+        yhats.append(point_grade_from_samples(g))
+    by_grade = mondrian_by_grade(
+        grades_by_sample, y_true.tolist(), yhats, alpha=0.10, beta=1.0
+    )
+    assert by_grade.key_name == "grade_true"
+    assert set(by_grade.lambda_by_key) == {str(g) for g in set(y_true.tolist())}
+    assert by_grade.global_result.marginal_risk <= 0.10 + 1e-9
+    by_cond = mondrian_by_condition(
+        grades_by_sample, y_true.tolist(), yhats, conditions, alpha=0.10, beta=1.0
+    )
+    assert by_cond.key_name == "shift_condition"
+    assert set(by_cond.lambda_by_key) == {"clean", "dirty"}
+    assert all(isinstance(v, float) for v in by_cond.risk_by_key.values())

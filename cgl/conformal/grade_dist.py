@@ -13,10 +13,24 @@ import numpy as np
 from cgl.grade.mapper import area_pct, iso_ri
 from .ordinal_crc import (
     OrdinalCRCResult,
+    empirical_risk_report,
+    mondrian_by_condition,
+    mondrian_by_grade,
+    mondrian_crc_calibrate,
     ordinal_crc_calibrate,
     point_grade_from_samples,
     quantile_interval_from_samples,
 )
+
+ALLOWED_K = (1, 5, 10, 20)
+
+
+def validate_k(k: int) -> int:
+    """Grade-distribution CP supports K in {1, 5, 10, 20}."""
+    ki = int(k)
+    if ki not in ALLOWED_K:
+        raise ValueError(f"K must be one of {ALLOWED_K}, got {k!r}")
+    return ki
 
 
 def masks_to_grades(
@@ -50,13 +64,29 @@ def grade_distribution_cp(
     alpha: float = 0.05,
     beta: float = 1.0,
     lambdas: Sequence[float] | None = None,
+    k: int | None = None,
+    conditions: Sequence[Any] | None = None,
 ) -> OrdinalCRCResult:
     """Fit lambda_hat on grade distributions (K grades per calibration sample)."""
+    if k is not None:
+        validate_k(k)
+        bad = [len(g) for g in grades_by_sample if len(g) != int(k)]
+        if bad:
+            raise ValueError(f"Each sample must have exactly K={k} sampled grades")
     if yhats is None:
         yhats = [point_grade_from_samples(g) for g in grades_by_sample]
     return ordinal_crc_calibrate(
-        grades_by_sample, y_true, yhats, alpha=alpha, beta=beta, lambdas=lambdas
+        grades_by_sample,
+        y_true,
+        yhats,
+        alpha=alpha,
+        beta=beta,
+        lambdas=lambdas,
+        conditions=conditions,
     )
+
+
+grade_dist_cp = grade_distribution_cp
 
 
 def k_masks_interval(

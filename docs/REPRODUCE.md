@@ -54,6 +54,16 @@ notes and records effective n as **GROUP count** (`effective_n`, plus
 - AMP parity: each run logs FP16-vs-FP32 `max_prob_diff` and `metric_delta` in `metrics.json` and `runs/<run_id>/amp_parity.json`.
 - CPU quick run: `cgl run --config configs/dinov2_linear_vt.yaml`.
 
+## Conformal risk demo (M4)
+
+Run the exchangeable-vs-shifted CRC demo:
+
+```bash
+python scripts/demo_conformal_shift.py
+```
+
+It reports both outcomes: empirical risk below alpha on the exchangeable test split, and higher risk on the deliberately shifted test split.
+
 ## Datasheets
 
 Generate a `datasheet.md` from registry fields for one dataset or all datasets:

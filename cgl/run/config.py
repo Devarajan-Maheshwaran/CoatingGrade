@@ -33,6 +33,8 @@ class ConformalConfig(BaseModel):
     K: int = 10
     loss: Literal["indicator", "divergence"] = "indicator"
     ablation: bool = False
+    probability_guarantee: bool = False
+    claim_probability_guarantee: bool = False
 
     @field_validator("alpha")
     @classmethod
@@ -61,6 +63,13 @@ class ConformalConfig(BaseModel):
             raise ValueError(
                 "conformal.loss='divergence' is available only with ablation=true and "
                 "carries marker 'not_a_probability_guarantee'"
+            )
+        if self.loss == "divergence" and (
+            self.probability_guarantee or self.claim_probability_guarantee
+        ):
+            raise ValueError(
+                "A config cannot claim a probability guarantee while using "
+                "divergence-based loss; it carries marker 'not_a_probability_guarantee'."
             )
         if self.loss == "indicator" and self.ablation:
             # ablation flag on indicator loss is harmless; no restriction
@@ -165,6 +174,7 @@ class RunConfig(BaseModel):
     loader_context: Literal["train", "eval", "calibration"] = "train"
     amp: bool = False
     cpu_subset: int | None = Field(default=None, ge=1)
+    probability_guarantee: bool = False
     tuning_budget: TuningBudget = Field(default_factory=TuningBudget)
     conformal: ConformalConfig = Field(default_factory=ConformalConfig)
     artifact_store: ArtifactStoreConfig = Field(default_factory=ArtifactStoreConfig)
@@ -210,6 +220,19 @@ class RunConfig(BaseModel):
             raise ValueError(
                 "eval_resolution must equal resolution (fixed crop protocol; "
                 "no test-time image shrinking is allowed, NFR-A-1)."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _loss_claim_rules(self) -> "RunConfig":
+        if self.conformal.loss == "divergence" and (
+            self.probability_guarantee
+            or self.conformal.probability_guarantee
+            or self.conformal.claim_probability_guarantee
+        ):
+            raise ValueError(
+                "A config cannot claim a probability guarantee while using "
+                "divergence-based loss; it carries marker 'not_a_probability_guarantee'."
             )
         return self
 

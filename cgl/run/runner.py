@@ -386,6 +386,12 @@ class Runner:
                 "B": result.B,
                 "empirical_risk_hat": result.empirical_risk_hat,
                 "per_grade_risk": {str(k2): v for k2, v in result.per_grade_risk.items()},
+                "per_condition_risk": {
+                    str(k2): v for k2, v in result.per_condition_risk.items()
+                },
+                "marginal_risk": float(result.marginal_risk),
+                "per_grade_risk_vs_alpha": result.per_grade_risk_vs_alpha,
+                "per_condition_risk_vs_alpha": result.per_condition_risk_vs_alpha,
                 "n_calibration": len(cal_idx),
                 "n_calibration_groups": len({data["groups"][i] for i in cal_idx}),
                 "loss": cfg.conformal.loss,
@@ -535,6 +541,10 @@ class Runner:
                 "empirical_risk": float(losses.mean()),
                 "coverage": coverage,
                 "per_grade_risk": calib["per_grade_risk"],
+                "per_condition_risk": calib.get("per_condition_risk", {}),
+                "marginal_risk": calib.get("marginal_risk"),
+                "per_grade_risk_vs_alpha": calib.get("per_grade_risk_vs_alpha", {}),
+                "per_condition_risk_vs_alpha": calib.get("per_condition_risk_vs_alpha", {}),
                 "loss": cfg.conformal.loss,
                 "loss_marker": cfg.conformal.loss_marker,
             },

@@ -63,6 +63,13 @@ def weighted_cp(
     weights_cal: Sequence[float] | None,
     alpha: float,
 ) -> float:
+    """Weighted CP under covariate shift.
+
+    Requires calibration-to-test likelihood ratios w(x) = p_test(x) / p_cal(x)
+    from a labelled target-shift set or a validated density-ratio model.
+    We do NOT have these in Phase 1: no labelled target-shift set and no
+    validated density-ratio estimator. Passing weights_cal=None raises.
+    """
     if weights_cal is None:
         raise NotImplementedError(
             f"Weighted CP requires {WEIGHTED_CP_NOTE['requires']}. "
@@ -72,7 +79,13 @@ def weighted_cp(
 
 
 class AdaptiveConformalInference:
-    """ACI stub.  alpha_t = alpha_{t-1} + gamma * (alpha_target - err_t)."""
+    """ACI stub.  alpha_t = alpha_{t-1} + gamma * (alpha_target - err_t).
+
+    Requires a sequential stream of online feedback (labelled outcomes y_t or
+    at least a reliable error indicator err_t) to update alpha_t after each
+    prediction.  We do NOT have a labelled outcome stream in Phase 1: dashboard
+    session logs have no ground-truth grade until rater review.
+    """
 
     note = ACI_NOTE
 
@@ -85,7 +98,11 @@ class AdaptiveConformalInference:
         self.history: list[float] = []
 
     def update(self, err_t: float) -> float:
-        """Update alpha after observing err_t = 1[y_t not in set_t]."""
+        """Update alpha after observing online feedback err_t = 1[y_t not in set_t].
+
+        Requires a labelled outcome y_t (or a trustworthy error flag) for the
+        predicted item.  We do not have this online stream in Phase 1.
+        """
         self.alpha_t = self.alpha_t + self.gamma * (self.alpha_target - float(err_t))
         self.alpha_t = min(max(self.alpha_t, 1e-4), 1.0 - 1e-4)
         self.history.append(self.alpha_t)
@@ -98,4 +115,5 @@ class AdaptiveConformalInference:
 
 
 def aci_stub_notes() -> dict[str, Any]:
+    """Honest input requirements and availability status for both stubs."""
     return {"weighted_cp": WEIGHTED_CP_NOTE, "aci": ACI_NOTE}

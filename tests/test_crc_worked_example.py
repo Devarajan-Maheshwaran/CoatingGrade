@@ -75,3 +75,45 @@ def test_split_conformal_quantile_and_prediction_set():
     assert conformal_quantile([1, 2, 3], 0.0001) == float("inf")
     pset = prediction_set(range(4), lambda y: abs(y - 1) * 0.1, threshold=0.15)
     assert pset == {0, 1, 2}
+    from cgl.conformal.split_cp import nonconformity_score, score
+
+    assert score(3.0, 1.5) == 1.5
+    assert nonconformity_score(3.0, 1.5) == 1.5
+
+
+def test_divergence_loss_config_cannot_claim_probability_guarantee():
+    from pydantic import ValidationError
+
+    from cgl.conformal.crc import assert_probability_guarantee_allowed
+    from cgl.run.config import RunConfig
+
+    with pytest.raises(RuntimeError):
+        assert_probability_guarantee_allowed("divergence", ablation=True, probability_guarantee=True)
+    base = dict(dataset="vt", model="frozen_dinov2_vit_s14_linear", estimated_vram_gb=1.0)
+    with pytest.raises(ValidationError, match="probability guarantee"):
+        RunConfig(
+            **base,
+            conformal={
+                "loss": "divergence",
+                "ablation": True,
+                "probability_guarantee": True,
+            },
+        )
+    with pytest.raises(ValidationError, match="probability guarantee"):
+        RunConfig(
+            **base,
+            conformal={"loss": "divergence", "ablation": True},
+            probability_guarantee=True,
+        )
+
+
+def test_shift_stub_notes_are_honest():
+    from cgl.conformal.shift import aci_stub_notes, weighted_cp
+
+    notes = aci_stub_notes()
+    assert "likelihood ratio" in notes["weighted_cp"]["requires"].lower()
+    assert "no labelled target-shift set" in notes["weighted_cp"]["we_have"].lower()
+    assert "online" in notes["aci"]["requires"].lower() or "sequential" in notes["aci"]["requires"].lower()
+    assert "ground-truth" in notes["aci"]["we_have"].lower()
+    with pytest.raises(NotImplementedError):
+        weighted_cp([1.0, 2.0], None, 0.1)

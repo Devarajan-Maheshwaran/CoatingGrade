@@ -76,6 +76,26 @@ def divergence_loss(
     return {"loss": loss, "marker": ABLATION_MARKER, "probability_guarantee": False}
 
 
+def assert_probability_guarantee_allowed(
+    loss: str,
+    *,
+    ablation: bool = False,
+    probability_guarantee: bool = False,
+) -> None:
+    """Raise if a divergence loss is paired with a probability-guarantee claim."""
+    if str(loss).lower() == "divergence":
+        if not ablation:
+            raise RuntimeError(
+                "Divergence-based loss requires ablation=true and carries marker "
+                f"{ABLATION_MARKER!r}."
+            )
+        if probability_guarantee:
+            raise RuntimeError(
+                "A config cannot claim a probability guarantee while using "
+                f"divergence-based loss (marker {ABLATION_MARKER!r})."
+            )
+
+
 def crc_lambda_hat(
     losses: np.ndarray,
     lambdas: np.ndarray,
@@ -86,6 +106,7 @@ def crc_lambda_hat(
 
     ``losses`` has shape (n, m): column j is the per-sample loss at lambdas[j].
     ``lambdas`` must be sorted ascending and losses monotone non-increasing in lam.
+    Solved by binary search on the monotone LHS curve.
     """
     losses = np.asarray(losses, dtype=float)
     lambdas = np.asarray(lambdas, dtype=float)
@@ -111,13 +132,33 @@ def crc_lambda_hat(
     order = np.argsort(lambdas)
     lambdas_sorted = lambdas[order]
     lhs_sorted = lhs[order]
-    ok = np.where(lhs_sorted <= alpha + 1e-12)[0]
-    if ok.size == 0:
+    # Monotone non-increasing LHS as lambda grows: binary search the first
+    # lambda whose LHS is <= alpha.
+    lo, hi = 0, len(lambdas_sorted) - 1
+    ans: int | None = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if lhs_sorted[mid] <= alpha + 1e-12:
+            ans = mid
+            hi = mid - 1
+        else:
+            lo = mid + 1
+    if ans is None:
         raise InfeasibleAlphaError(
             f"No lambda satisfies CRC inequality at alpha={alpha}; "
             f"minimum LHS={float(lhs_sorted.min()):.6f}."
         )
-    return float(lambdas_sorted[ok[0]])
+    return float(lambdas_sorted[ans])
+
+
+def crc_lambda_hat_binary_search(
+    losses: np.ndarray,
+    lambdas: np.ndarray,
+    alpha: float,
+    B: float,
+) -> float:
+    """Explicit alias for the binary-search CRC solver."""
+    return crc_lambda_hat(losses, lambdas, alpha, B)
 
 
 def empirical_risk(

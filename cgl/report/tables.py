@@ -205,6 +205,10 @@ def conformal_risk_table(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "loss": c.get("loss"),
                 "loss_marker": c.get("loss_marker"),
                 "per_grade_risk": c.get("per_grade_risk") or {},
+                "per_condition_risk": c.get("per_condition_risk") or {},
+                "marginal_risk": c.get("marginal_risk"),
+                "per_grade_risk_vs_alpha": c.get("per_grade_risk_vs_alpha") or {},
+                "per_condition_risk_vs_alpha": c.get("per_condition_risk_vs_alpha") or {},
             }
         )
     return rows

@@ -7,6 +7,17 @@ from typing import Callable, Iterable, Sequence
 import numpy as np
 
 
+def score(y_true: float, y_pred: float) -> float:
+    """Nonconformity score |y_true - y_pred| for regression-style split CP."""
+    arr = np.asarray(y_true, dtype=float) - np.asarray(y_pred, dtype=float)
+    if arr.ndim == 0:
+        return float(abs(arr))
+    return np.abs(arr)
+
+
+nonconformity_score = score
+
+
 def conformal_quantile(scores: Sequence[float], alpha: float) -> float:
     """Quantile with level ceil((n+1)(1-alpha))/n; inf when the level exceeds 1."""
     arr = np.asarray(scores, dtype=float).ravel()

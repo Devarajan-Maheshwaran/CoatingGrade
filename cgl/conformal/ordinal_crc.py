@@ -34,6 +34,20 @@ class OrdinalCRCResult:
     calibration_risks: np.ndarray
     empirical_risk_hat: float
     per_grade_risk: dict[int, float] = field(default_factory=dict)
+    marginal_risk: float = 0.0
+    per_condition_risk: dict[str, float] = field(default_factory=dict)
+    per_grade_risk_vs_alpha: dict[str, dict[str, Any]] = field(default_factory=dict)
+    per_condition_risk_vs_alpha: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def risk_report(self) -> dict[str, Any]:
+        return {
+            "alpha": float(self.alpha),
+            "marginal_risk": float(self.marginal_risk),
+            "per_grade_risk": {str(k): float(v) for k, v in self.per_grade_risk.items()},
+            "per_condition_risk": {str(k): float(v) for k, v in self.per_condition_risk.items()},
+            "per_grade_risk_vs_alpha": self.per_grade_risk_vs_alpha,
+            "per_condition_risk_vs_alpha": self.per_condition_risk_vs_alpha,
+        }
 
 
 def point_grade_from_samples(grades: Sequence[int]) -> int:
@@ -90,6 +104,11 @@ def check_c1_contiguity(lower: int, upper: int) -> bool:
     return isinstance(lower, (int, np.integer)) and isinstance(upper, (int, np.integer)) and lower <= upper
 
 
+def assert_c1_contiguity(lower: int, upper: int) -> None:
+    if not check_c1_contiguity(lower, upper):
+        raise AssertionError(f"C1 violated: interval [{lower}, {upper}] is not contiguous")
+
+
 def check_c2_point_coverage(lowers: np.ndarray, uppers: np.ndarray, yhats: np.ndarray) -> bool:
     lowers = np.asarray(lowers)
     uppers = np.asarray(uppers)
@@ -118,6 +137,11 @@ def check_c3_nestedness(intervals_by_lambda: Sequence[Sequence[tuple[int, int]]]
     return True
 
 
+def assert_c3_nestedness(intervals_by_lambda: Sequence[Sequence[tuple[int, int]]]) -> None:
+    if not check_c3_nestedness(intervals_by_lambda):
+        raise AssertionError("C3 violated: intervals are not nested as lambda grows")
+
+
 def default_lambda_grid(n_grid: int = 101) -> np.ndarray:
     return np.linspace(0.0, 1.0, int(n_grid))
 
@@ -143,8 +167,14 @@ def ordinal_crc_calibrate(
     alpha: float = 0.05,
     beta: float = 1.0,
     lambdas: Sequence[float] | None = None,
+    conditions: Sequence[Any] | None = None,
+    groups: Sequence[Any] | None = None,
 ) -> OrdinalCRCResult:
-    """Calibrate lambda_hat for ordinal intervals using the indicator/weight loss."""
+    """Calibrate lambda_hat for ordinal intervals using the indicator/weight loss.
+
+    Reports per-grade and per-condition empirical risk vs alpha and the
+    marginal empirical risk.
+    """
     if beta < 1.0:
         raise ValueError(f"beta must be >= 1, got {beta}")
     n = len(grades_by_sample)
@@ -152,6 +182,13 @@ def ordinal_crc_calibrate(
         raise ValueError("No calibration samples")
     if len(y_true) != n or len(yhats) != n:
         raise ValueError("grades_by_sample, y_true and yhats must have equal length")
+    if conditions is not None and len(conditions) != n:
+        raise ValueError("conditions must have the same length as calibration samples")
+    if groups is not None and len(groups) != n:
+        raise ValueError("groups must have the same length as calibration samples")
+    condition_values = conditions if conditions is not None else groups
+    if condition_values is None:
+        condition_values = ["all"] * n
     lam_arr = np.asarray(sorted(set(float(x) for x in (lambdas if lambdas is not None else default_lambda_grid()))), dtype=float)
     if lam_arr.size == 0:
         raise ValueError("Empty lambda grid")
@@ -172,6 +209,29 @@ def ordinal_crc_calibrate(
         mask = yt == g
         if mask.any():
             per_grade[g] = float(np.mean(losses[mask, idx]))
+    per_condition: dict[str, float] = {}
+    cond_arr = np.asarray([str(c) for c in condition_values], dtype=object)
+    for c in sorted(set(cond_arr.tolist())):
+        mask = cond_arr == c
+        if mask.any():
+            per_condition[str(c)] = float(np.mean(losses[mask, idx]))
+    marginal = float(risks[idx])
+    per_grade_vs_alpha = {
+        str(g): {
+            "risk": float(v),
+            "alpha": float(alpha),
+            "exceeds_alpha": bool(v > alpha + 1e-12),
+        }
+        for g, v in per_grade.items()
+    }
+    per_condition_vs_alpha = {
+        str(c): {
+            "risk": float(v),
+            "alpha": float(alpha),
+            "exceeds_alpha": bool(v > alpha + 1e-12),
+        }
+        for c, v in per_condition.items()
+    }
     return OrdinalCRCResult(
         lambda_hat=float(lambda_hat),
         alpha=float(alpha),
@@ -179,9 +239,199 @@ def ordinal_crc_calibrate(
         B=B,
         lambdas=lam_arr,
         calibration_risks=risks,
-        empirical_risk_hat=float(risks[idx]),
+        empirical_risk_hat=marginal,
         per_grade_risk=per_grade,
+        marginal_risk=marginal,
+        per_condition_risk=per_condition,
+        per_grade_risk_vs_alpha=per_grade_vs_alpha,
+        per_condition_risk_vs_alpha=per_condition_vs_alpha,
     )
+
+
+@dataclass
+class MondrianCRCResult:
+    """Group-conditional (Mondrian) CRC keyed by grade or shift condition."""
+
+    alpha: float
+    beta: float
+    key_name: str
+    global_result: OrdinalCRCResult
+    lambda_by_key: dict[str, float] = field(default_factory=dict)
+    risk_by_key: dict[str, float] = field(default_factory=dict)
+    feasible_by_key: dict[str, bool] = field(default_factory=dict)
+    n_by_key: dict[str, int] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "alpha": float(self.alpha),
+            "beta": float(self.beta),
+            "key_name": self.key_name,
+            "global_lambda_hat": float(self.global_result.lambda_hat),
+            "lambda_by_key": dict(self.lambda_by_key),
+            "risk_by_key": dict(self.risk_by_key),
+            "feasible_by_key": dict(self.feasible_by_key),
+            "n_by_key": dict(self.n_by_key),
+            "marginal_risk": float(self.global_result.marginal_risk),
+        }
+
+
+def mondrian_crc_calibrate(
+    grades_by_sample: Sequence[Sequence[int]],
+    y_true: Sequence[int],
+    yhats: Sequence[int],
+    keys: Sequence[Any],
+    *,
+    alpha: float = 0.05,
+    beta: float = 1.0,
+    lambdas: Sequence[float] | None = None,
+    key_name: str = "group",
+) -> MondrianCRCResult:
+    """Fit one lambda_hat per key (grade or shift condition)."""
+    n = len(grades_by_sample)
+    if len(keys) != n:
+        raise ValueError("keys must have the same length as calibration samples")
+    global_result = ordinal_crc_calibrate(
+        grades_by_sample, y_true, yhats, alpha=alpha, beta=beta, lambdas=lambdas
+    )
+    key_strs = [str(k) for k in keys]
+    lam_by_key: dict[str, float] = {}
+    risk_by_key: dict[str, float] = {}
+    feasible_by_key: dict[str, bool] = {}
+    n_by_key: dict[str, int] = {}
+    for key in sorted(set(key_strs)):
+        idxs = [i for i, k in enumerate(key_strs) if k == key]
+        n_by_key[key] = len(idxs)
+        sub_grades = [grades_by_sample[i] for i in idxs]
+        sub_y = [y_true[i] for i in idxs]
+        sub_yhat = [yhats[i] for i in idxs]
+        try:
+            sub = ordinal_crc_calibrate(
+                sub_grades, sub_y, sub_yhat, alpha=alpha, beta=beta, lambdas=lambdas
+            )
+            lam_by_key[key] = float(sub.lambda_hat)
+            risk_by_key[key] = float(sub.marginal_risk)
+            feasible_by_key[key] = True
+        except InfeasibleAlphaError:
+            lam = float(global_result.lambda_hat)
+            l, u = calibration_intervals(sub_grades, sub_yhat, lam)
+            lam_by_key[key] = lam
+            risk_by_key[key] = float(
+                np.mean(
+                    indicator_weight_losses(
+                        np.asarray(sub_y, dtype=float),
+                        l.astype(float),
+                        u.astype(float),
+                        beta,
+                    )
+                )
+            )
+            feasible_by_key[key] = False
+    return MondrianCRCResult(
+        alpha=float(alpha),
+        beta=float(beta),
+        key_name=key_name,
+        global_result=global_result,
+        lambda_by_key=lam_by_key,
+        risk_by_key=risk_by_key,
+        feasible_by_key=feasible_by_key,
+        n_by_key=n_by_key,
+    )
+
+
+def mondrian_by_grade(
+    grades_by_sample: Sequence[Sequence[int]],
+    y_true: Sequence[int],
+    yhats: Sequence[int],
+    *,
+    alpha: float = 0.05,
+    beta: float = 1.0,
+    lambdas: Sequence[float] | None = None,
+    key: str = "true",
+) -> MondrianCRCResult:
+    """Mondrian calibration keyed by true grade (default) or predicted grade."""
+    keys = list(y_true) if str(key).lower() in {"true", "y", "label", "grade"} else list(yhats)
+    return mondrian_crc_calibrate(
+        grades_by_sample,
+        y_true,
+        yhats,
+        keys,
+        alpha=alpha,
+        beta=beta,
+        lambdas=lambdas,
+        key_name=f"grade_{key}",
+    )
+
+
+def mondrian_by_condition(
+    grades_by_sample: Sequence[Sequence[int]],
+    y_true: Sequence[int],
+    yhats: Sequence[int],
+    conditions: Sequence[Any],
+    *,
+    alpha: float = 0.05,
+    beta: float = 1.0,
+    lambdas: Sequence[float] | None = None,
+) -> MondrianCRCResult:
+    """Mondrian calibration keyed by shift condition name."""
+    return mondrian_crc_calibrate(
+        grades_by_sample,
+        y_true,
+        yhats,
+        conditions,
+        alpha=alpha,
+        beta=beta,
+        lambdas=lambdas,
+        key_name="shift_condition",
+    )
+
+
+group_conditional_calibrate = mondrian_crc_calibrate
+mondrian_crc = mondrian_crc_calibrate
+group_conditional_calibration = mondrian_crc_calibrate
+
+
+def empirical_risk_report(
+    y_true: Sequence[int],
+    lowers: Sequence[int],
+    uppers: Sequence[int],
+    *,
+    beta: float = 1.0,
+    alpha: float | None = None,
+    grades: Sequence[Any] | None = None,
+    conditions: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Report marginal, per-grade and per-condition empirical risk vs alpha."""
+    y = np.asarray(y_true, dtype=float)
+    l = np.asarray(lowers, dtype=float)
+    u = np.asarray(uppers, dtype=float)
+    losses = indicator_weight_losses(y, l, u, beta)
+    marginal = float(np.mean(losses)) if losses.size else 0.0
+    grade_keys = grades if grades is not None else y_true
+    g_arr = np.asarray([str(g) for g in grade_keys], dtype=object)
+    per_grade = {
+        str(g): float(np.mean(losses[g_arr == str(g)])) for g in sorted(set(g_arr.tolist()))
+    }
+    cond_keys = conditions if conditions is not None else ["all"] * len(y_true)
+    c_arr = np.asarray([str(c) for c in cond_keys], dtype=object)
+    per_condition = {
+        str(c): float(np.mean(losses[c_arr == str(c)])) for c in sorted(set(c_arr.tolist()))
+    }
+    out: dict[str, Any] = {
+        "alpha": alpha,
+        "marginal_risk": marginal,
+        "per_grade_risk": per_grade,
+        "per_condition_risk": per_condition,
+    }
+    if alpha is not None:
+        out["per_grade_risk_vs_alpha"] = {
+            k: {"risk": v, "alpha": alpha, "exceeds_alpha": bool(v > alpha + 1e-12)}
+            for k, v in per_grade.items()
+        }
+        out["per_condition_risk_vs_alpha"] = {
+            k: {"risk": v, "alpha": alpha, "exceeds_alpha": bool(v > alpha + 1e-12)}
+            for k, v in per_condition.items()
+        }
+    return out
 
 
 def ordinal_crc_interval_for_sample(
@@ -200,10 +450,20 @@ __all__ = [
     "point_grade_from_samples",
     "quantile_interval_from_samples",
     "check_c1_contiguity",
+    "assert_c1_contiguity",
     "check_c2_point_coverage",
     "assert_c2_point_coverage",
     "check_c3_nestedness",
+    "assert_c3_nestedness",
     "calibration_intervals",
     "ordinal_crc_calibrate",
+    "MondrianCRCResult",
+    "mondrian_crc_calibrate",
+    "mondrian_by_grade",
+    "mondrian_by_condition",
+    "group_conditional_calibrate",
+    "group_conditional_calibration",
+    "mondrian_crc",
+    "empirical_risk_report",
     "ordinal_crc_interval_for_sample",
 ]
