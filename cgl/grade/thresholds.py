@@ -49,6 +49,7 @@ ISO_RI_THRESHOLD_PCTS = (0.05, 0.5, 1.0, 8.0, 35.0)
 # ASTM D610-08(2019) rust grades 10..0, upper-inclusive upper bounds.
 # Grade 10: <= 0.01; 9: <= 0.03; ...; 1: >33 to <=50; 0: >50.
 ASTM_D610_STANDARD = "ASTM D610"
+ASTM_D610_EDITION = "provisional"
 ASTM_D610_TABLE = "Table 1"
 ASTM_D610_UPPER_BOUNDS = {
     10: 0.01,
@@ -106,7 +107,7 @@ def values_hash_astm_d610() -> str:
     return _values_hash(
         {
             "standard": ASTM_D610_STANDARD,
-            "edition": "provisional",
+            "edition": ASTM_D610_EDITION,
             "table": ASTM_D610_TABLE,
             "method": "§5.3/§5.5 area-percent",
             "upper_bounds": {str(k): v for k, v in ASTM_D610_UPPER_BOUNDS.items()},

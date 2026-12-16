@@ -71,7 +71,37 @@ def test_grade_bands():
     assert r4.band == (1.0, 8.0)
     assert d1.grade == 1
     assert d1.band == (33.0, 50.0)
+    assert d1.band == ">33-50"
+    assert isinstance(d1.band, str)
+    assert d1.band_string == ">33-50"
     assert d0.band == (50.0, None)
+    assert d0.band == ">50"
+
+
+@pytest.mark.parametrize(
+    "area,band_string",
+    [
+        (0.005, "<=0.01"),
+        (0.02, ">0.01-0.03"),
+        (0.05, ">0.03-0.1"),
+        (0.2, ">0.1-0.3"),
+        (0.5, ">0.3-1.0"),
+        (2.0, ">1.0-3.0"),
+        (5.0, ">3-10"),
+        (12.0, ">10-16"),
+        (20.0, ">16-33"),
+        (40.0, ">33-50"),
+        (60.0, ">50"),
+    ],
+)
+def test_astm_d610_band_strings(area, band_string):
+    with pytest.warns(ProvisionalThresholdWarning):
+        res = astm_d610(area)
+    assert str(res.band) == band_string
+    assert res.band == band_string
+    grade, band, _dist = res
+    assert grade == res.grade
+    assert band == band_string
 
 
 def test_iso_ri_rejects_bad_areas():
@@ -103,3 +133,26 @@ def test_boundary_flag_relative_20_percent():
     assert mid.boundary_flagged is False
     assert near35.boundary_flagged is True
     assert near35.high_impact_unverified is True
+
+
+def test_astm_boundary_flag_and_size_histogram():
+    import numpy as np
+
+    with pytest.warns(ProvisionalThresholdWarning):
+        near = astm_d610(0.011)  # within 20 % of 0.01? |0.011-0.01|/0.01 = 0.1 -> flagged
+        far = astm_d610(0.02)    # |0.02-0.01|/0.01 = 1.0, |0.02-0.03|/0.03=0.33 -> not flagged
+        through = astm_d610(1.0)
+    assert near.boundary_flagged is True
+    assert far.boundary_flagged is False
+    assert through.boundary_flagged is True  # exactly on threshold
+    mask = np.zeros((20, 20), dtype=bool)
+    mask[1:3, 1:3] = True
+    mask[10:14, 10:14] = True
+    with pytest.warns(ProvisionalThresholdWarning):
+        res = astm_d610(1.0, mask=mask)
+    stats = res.distribution_stats
+    assert stats["component_count"] == 2
+    assert "size_histogram" in stats
+    assert sum(stats["size_histogram"].values()) == stats["component_count"]
+    assert "spatial_clustering" in stats
+    assert res.boundary_flagged is True

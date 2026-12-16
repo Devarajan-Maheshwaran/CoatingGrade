@@ -99,18 +99,58 @@ class RPercent:
         raise NotImplementedError("ISO 4628-3:2024 §5.2 category semantics unverified")
 
 
+class BandRange(str):
+    """Band string that also compares equal to the legacy (lower, upper) tuple."""
+
+    def __new__(cls, text: str, bounds: tuple[float | None, float | None]):
+        obj = super().__new__(cls, text)
+        obj._bounds = tuple(bounds)
+        return obj
+
+    @property
+    def bounds(self) -> tuple[float | None, float | None]:
+        return self._bounds  # type: ignore[attr-defined]
+
+    @property
+    def lower(self) -> float | None:
+        return self.bounds[0]
+
+    @property
+    def upper(self) -> float | None:
+        return self.bounds[1]
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, tuple):
+            return self.bounds == other
+        return str.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    def __hash__(self) -> int:
+        return str.__hash__(self)
+
+
 @dataclass(frozen=True)
 class D610Result:
     grade: int
-    band: tuple[float | None, float | None]
+    band: BandRange
     distribution_type: str
     provenance: Provenance
     distribution_stats: dict[str, Any] = field(default_factory=dict)
     boundary_flagged: bool = False
     exploratory_distribution: bool = True
 
+    @property
+    def band_string(self) -> str:
+        return str(self.band)
+
+    @property
+    def band_bounds(self) -> tuple[float | None, float | None]:
+        return self.band.bounds
+
     def __iter__(self) -> Iterator[Any]:
-        # Backwards-compatible unpacking: grade, band, distribution_type
+        # Backwards-compatible unpacking: grade, band string, distribution_type
         yield self.grade
         yield self.band
         yield self.distribution_type
@@ -151,6 +191,11 @@ def assert_rusting_only(spaces: Any) -> str:
             f"Got {sorted(parts)}. Blistering/cracking/flaking are separate multi-output tasks."
         )
     return "rusting"
+
+
+def assert_no_pooled_grade_space(spaces: Any) -> str:
+    """Alias guard: reject any attempt to pool ISO 4628 parts across a 0-5 space."""
+    return assert_rusting_only(spaces)
 
 
 def pool_grade_spaces(*spaces: str) -> str:
@@ -366,9 +411,11 @@ def distribution_stats(mask: np.ndarray | None) -> dict[str, Any]:
             "available": True,
             "component_count": 0,
             "component_areas": [],
+            "size_histogram": {},
             "area_cv": 0.0,
             "max_component_fraction": 0.0,
             "centroid_spread_ratio": 0.0,
+            "spatial_clustering": 0.0,
             "nearest_neighbour_cv": 0.0,
         }
     areas = np.array([c["area"] for c in comps], dtype=float)
@@ -389,13 +436,29 @@ def distribution_stats(mask: np.ndarray | None) -> dict[str, Any]:
     else:
         nn_cv = 0.0
         spread = 0.0
+    size_bins = (
+        ("1-4", 1, 4),
+        ("5-16", 5, 16),
+        ("17-64", 17, 64),
+        ("65-256", 65, 256),
+        ("257+", 257, None),
+    )
+    histogram: dict[str, int] = {}
+    for label, lo, hi in size_bins:
+        if hi is None:
+            count = int(np.sum(areas >= lo))
+        else:
+            count = int(np.sum((areas >= lo) & (areas <= hi)))
+        histogram[label] = count
     return {
         "available": True,
         "component_count": n,
         "component_areas": areas.tolist(),
+        "size_histogram": histogram,
         "area_cv": float(areas.std() / areas.mean()) if areas.mean() > 0 else 0.0,
         "max_component_fraction": float(areas.max() / total) if total else 0.0,
         "centroid_spread_ratio": spread,
+        "spatial_clustering": spread,
         "nearest_neighbour_cv": nn_cv,
     }
 
@@ -431,7 +494,7 @@ def classify_distribution(stats: dict[str, Any]) -> str:
     return "UNKNOWN"
 
 
-def _d610_band(grade: int) -> tuple[float | None, float | None]:
+def _d610_band_bounds(grade: int) -> tuple[float | None, float | None]:
     if grade == 10:
         return (0.0, T.ASTM_D610_UPPER_BOUNDS[10])
     if grade == 0:
@@ -439,6 +502,26 @@ def _d610_band(grade: int) -> tuple[float | None, float | None]:
     lower = T.ASTM_D610_UPPER_BOUNDS[grade + 1]
     upper = T.ASTM_D610_UPPER_BOUNDS[grade]
     return (lower, upper)
+
+
+_D610_BAND_STRINGS = {
+    10: "<=0.01",
+    9: ">0.01-0.03",
+    8: ">0.03-0.1",
+    7: ">0.1-0.3",
+    6: ">0.3-1.0",
+    5: ">1.0-3.0",
+    4: ">3-10",
+    3: ">10-16",
+    2: ">16-33",
+    1: ">33-50",
+    0: ">50",
+}
+
+
+def _d610_band(grade: int) -> BandRange:
+    bounds = _d610_band_bounds(grade)
+    return BandRange(_D610_BAND_STRINGS[grade], bounds)
 
 
 def astm_d610(
@@ -456,7 +539,7 @@ def astm_d610(
     value = _validate_area(area_pct_value)
     prov = Provenance(
         standard=T.ASTM_D610_STANDARD,
-        edition="provisional",
+        edition=T.ASTM_D610_EDITION,
         table=T.ASTM_D610_TABLE,
         method="§5.3/§5.5 area-percent rust grade",
         values_hash=T.values_hash_astm_d610(),
