@@ -1,0 +1,23 @@
+run_id: null
+experiment: baseline
+dataset: vt
+split_manifest: artifacts/manifests/vt_seed0.json
+model: frozen_dinov2_vit_s14_upernet   # MUST_BEAT baseline
+seed: 0
+resolution: 512
+estimated_vram_gb: 6.5
+context: local
+tuning_budget:
+  trials: 6
+  epochs: 30
+conformal:
+  alpha: 0.05
+  beta: 1.0     # indicator/weight loss: L = 1[y not in [l,u]] + beta*1[y>u]
+  K: 10
+  loss: indicator
+artifact_store:
+  backend: local
+  root: artifacts
+shifts: []
+final: false
+acknowledge_provisional: false

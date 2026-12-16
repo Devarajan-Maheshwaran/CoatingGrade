@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coatinggrade-lab"
+version = "0.1.0"
+description = "Research experimentation platform for standards-based coating degradation grading"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "pyyaml>=6.0",
+  "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+dash = ["streamlit>=1.30"]
+
+[project.scripts]
+cgl = "cgl.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["cgl*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

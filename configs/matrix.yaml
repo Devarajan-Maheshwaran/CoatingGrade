@@ -1,0 +1,21 @@
+experiment: matrix
+dataset: vt
+model: frozen_dinov2_vit_s14_upernet
+seed: 0
+estimated_vram_gb: 6.5
+acknowledge_provisional: false
+matrix:
+  models:
+    - frozen_dinov2_vit_s14_upernet
+    - yolov8s-seg
+    - deeplabv3plus_resnet50
+    - patchcore_wide_resnet50_2
+  datasets:
+    - vt
+    - zhoushan
+  shifts:
+    - none
+    - holdout_colour
+  seeds: [0, 1, 2, 3, 4]
+  gpu_hours_per_run: 0.3
+  budget_gpu_hours: 30.0

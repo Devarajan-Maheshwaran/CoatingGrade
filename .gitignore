@@ -1,0 +1,29 @@
+# Data and run artifacts
+data/
+artifacts/
+*.pth
+*.pt
+*.ckpt
+wandb/
+.kaggle/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+
+# Chat/app scratch folders
+.cloud-attachments/
+.freebuff/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

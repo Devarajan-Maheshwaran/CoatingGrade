@@ -1,0 +1,23 @@
+run_id: null
+experiment: baseline
+dataset: vt
+split_manifest: artifacts/manifests/vt_seed0.json
+model: patchcore_wide_resnet50_2   # anomaly baseline + open-set rejector
+seed: 0
+resolution: 512
+estimated_vram_gb: 4.0
+context: local
+tuning_budget:
+  trials: 6
+  epochs: 30
+conformal:
+  alpha: 0.05
+  beta: 1.0
+  K: 10
+  loss: indicator
+artifact_store:
+  backend: local
+  root: artifacts
+shifts: []
+final: false
+acknowledge_provisional: false
