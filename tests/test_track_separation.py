@@ -1,5 +1,8 @@
 import json
+import re
+from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from cgl.report.tables import (
@@ -9,6 +12,14 @@ from cgl.report.tables import (
     assert_tracks_separate,
     build_report,
     track_b_table,
+)
+from cgl.report.track_separation import (
+    TRACK_SEPARATION_REQUIRED_FIELDS,
+    assert_no_shared_axes,
+    assert_track_a_only,
+    assert_track_b_only,
+    load_vendor_context,
+    plot_track_axes,
 )
 
 from cgl.grade import thresholds as T
@@ -125,3 +136,87 @@ def test_tracks_separate_rejects_mixed_report():
     broken["track_b"]["reproduced"] = True
     with pytest.raises(TrackSeparationError):
         assert_tracks_separate(broken)
+
+
+def test_assert_track_a_only_rejects_vendor_row():
+    vendor = track_b_table()["rows"][0]
+    df = pd.DataFrame([vendor])
+    with pytest.raises(TrackSeparationError):
+        assert_track_a_only(df)
+    with pytest.raises(TrackSeparationError):
+        assert_track_a_only([_track_a_record(), vendor])
+    # The clean Track A frame passes.
+    assert_track_a_only(pd.DataFrame([_track_a_record()]))
+
+
+def test_assert_track_b_only_requires_reproduced_false_and_disclaimer():
+    tb = track_b_table()
+    df = pd.DataFrame(tb["rows"])
+    assert df["reproduced"].eq(False).all()
+    assert df["disclaimer"].eq(TRACK_B_DISCLAIMER).all()
+    assert_track_b_only(df)
+    with pytest.raises(TrackSeparationError):
+        assert_track_a_only(df)
+    missing_disclaimer = df.drop(columns=["disclaimer"])
+    with pytest.raises(TrackSeparationError):
+        assert_track_b_only(missing_disclaimer)
+    reproduced = df.copy()
+    reproduced.loc[0, "reproduced"] = True
+    with pytest.raises(TrackSeparationError):
+        assert_track_b_only(reproduced)
+
+
+class _FakeAxes:
+    def __init__(self):
+        self.calls = []
+
+    def plot(self, x, y, **kwargs):
+        self.calls.append(("plot", list(x), list(y), kwargs))
+
+    def scatter(self, x, y, **kwargs):
+        self.calls.append(("scatter", list(x), list(y), kwargs))
+
+
+def test_plotting_track_a_and_track_b_on_shared_axes_raises():
+    a_rows = [
+        _track_a_record(),
+        {**_track_a_record(), "run_id": "run2", "detection": {"miou": 0.6}},
+    ]
+    b_rows = track_b_table()["rows"]
+    with pytest.raises(TrackSeparationError):
+        plot_track_axes(_FakeAxes(), a_rows + b_rows, x="miou", y="mae")
+    with pytest.raises(TrackSeparationError):
+        assert_no_shared_axes(a_rows, b_rows)
+    # A Track A-only plot is allowed.
+    ax = _FakeAxes()
+    plot_track_axes(ax, a_rows, x="miou", y="mae")
+    assert len(ax.calls) == 2
+    # A Track B-only plot is allowed and carries the disclaimer.
+    ax_b = _FakeAxes()
+    plot_track_axes(ax_b, b_rows, x="claimed_metric", y="claimed_dataset")
+    assert len(ax_b.calls) == len(b_rows)
+
+
+def test_vendor_context_yaml_is_versioned_and_schema_valid():
+    ctx = load_vendor_context()
+    assert int(ctx["version"]) >= 1
+    assert ctx["rows"]
+    for row in ctx["rows"]:
+        for field in TRACK_SEPARATION_REQUIRED_FIELDS:
+            assert field in row, f"missing {field}"
+        assert row["reproduced"] is False
+        assert row["disclaimer"] == TRACK_B_DISCLAIMER
+        assert set(TRACK_SEPARATION_REQUIRED_FIELDS) <= set(row)
+
+
+def test_dashboard_grep_guard_has_no_mixed_track_chart():
+    app = Path(__file__).resolve().parents[1] / "cgl" / "dashboard" / "app.py"
+    source = app.read_text(encoding="utf-8")
+    chart_calls = re.findall(
+        r"(?:st\.(?:line_chart|bar_chart|scatter_chart|area_chart|altair_chart|plotly_chart|vega_lite_chart)|ax\.(?:plot|scatter|bar)|plt\.(?:plot|scatter|bar))\s*\((.*?)\)",
+        source,
+        flags=re.S,
+    )
+    for call in chart_calls:
+        lowered = call.lower()
+        assert not ("track_a" in lowered and "track_b" in lowered), call
