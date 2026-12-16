@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
+from cgl.data.registry import QualitativeOnlyError, assert_metric_table_dataset
 from cgl.metrics.rank import kendall_tau, leave_one_model_out_sensitivity, spearman
 
 from .provenance_ledger import build_provenance_ledger
@@ -83,6 +84,11 @@ def assert_track_a_clean(rows: Iterable[dict[str, Any]]) -> None:
     for i, row in enumerate(rows):
         if not isinstance(row, dict):
             raise TrackSeparationError(f"Track A row {i} is not a mapping")
+        assert_metric_table_dataset(row.get("dataset"))
+        if row.get("qualitative_only") is True:
+            raise QualitativeOnlyError(
+                f"Track A row {i} is marked qualitative_only=True and cannot enter a metric table."
+            )
         if row.get("track") not in (None, "A"):
             raise TrackSeparationError(f"Track A row {i} has track={row.get('track')!r}")
         if row.get("reproduced") is False:

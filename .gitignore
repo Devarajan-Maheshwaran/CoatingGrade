@@ -1,6 +1,6 @@
-# Data and run artifacts
-data/
-artifacts/
+# Data and run artifacts (project root only; do not ignore cgl/data)
+/data/
+/artifacts/
 *.pth
 *.pt
 *.ckpt

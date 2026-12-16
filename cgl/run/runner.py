@@ -12,6 +12,7 @@ import subprocess
 import sys
 import uuid
 import warnings
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -28,6 +29,8 @@ from cgl.grade.mapper import iso_ri, is_boundary_adjacent
 from cgl.grade import thresholds as T
 from cgl.metrics.detection import dice, miou, pixel_precision_recall
 from cgl.metrics.grading import boundary_split, grading_metrics
+from cgl.splits.assertions import run_leakage_suite
+from cgl.splits.group_split import REQUIRED_SPLITS, load_manifest
 
 from .artifact_store import ArtifactStore
 from .config import RunConfig
@@ -93,6 +96,25 @@ class Runner:
         self._n_groups = 60
 
     # ------------------------------------------------------------------ state
+    def _load_split_manifest(self):
+        """Load the configured split manifest.  Training never recomputes splits."""
+        manifest_path = self.config.split_manifest
+        if not manifest_path:
+            return None
+        path = Path(manifest_path)
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Split manifest not found: {path}. Run `cgl splits make` first; "
+                "training reads only the manifest."
+            )
+        manifest = load_manifest(path)
+        if manifest.dataset_id and manifest.dataset_id != self.config.dataset:
+            raise ValueError(
+                f"Split manifest dataset_id={manifest.dataset_id!r} does not match "
+                f"config dataset={self.config.dataset!r}"
+            )
+        return manifest
+
     def _state_path(self) -> str:
         return f"{self.run_dir}/state.json"
 
@@ -106,6 +128,7 @@ class Runner:
 
     def _init_run(self) -> dict[str, Any]:
         cfg = self.config
+        manifest = self._load_split_manifest()
         meta = {
             "run_id": self.run_id,
             "config_hash": cfg.config_hash(),
@@ -119,7 +142,8 @@ class Runner:
                 "high_impact_unverified": T.HIGH_IMPACT_UNVERIFIED,
                 "warning": "PROVISIONAL thresholds — verify against purchased ISO 4628-3:2024",
             },
-            "manifest_hash": cfg.config_hash(),
+            "manifest_hash": manifest.hash() if manifest is not None else cfg.config_hash(),
+            "split_manifest": cfg.split_manifest,
         }
         self.store.put_json(f"{self.run_dir}/manifest.json", meta)
         self.store.put_json(f"{self.run_dir}/config.json", cfg.canonical_dict())
@@ -139,35 +163,57 @@ class Runner:
         self._write_state(state)
         return state
 
-    # -------------------------------------------------------------- synthetic
+    # -------------------------------------------------------------- dataset
     def _dataset(self) -> dict[str, Any]:
-        """Deterministic synthetic dataset + group-level three-way split."""
+        """Deterministic CPU feature data using manifest splits when configured.
+
+        When ``split_manifest`` is set, split membership, image ids and group ids
+        come only from the immutable manifest.  The small synthetic feature array
+        is a CPU test stub, not dataset content.
+        """
         seed = int(self.config.seed)
         rng = np.random.default_rng(seed * 1000003 + 17)
-        n = self._n_samples
+        manifest = self._load_split_manifest()
+        splits: dict[str, list[int]] = {"train": [], "calibration": [], "test": []}
+        groups: list[str] = []
+        if manifest is None:
+            n = self._n_samples
+            groups = [f"g{i // 5:03d}" for i in range(n)]
+            unique_groups = sorted(set(groups))
+            perm_rng = np.random.default_rng(seed * 7919 + 3)
+            perm = list(perm_rng.permutation(unique_groups))
+            n_g = len(unique_groups)
+            n_train = int(round(0.6 * n_g))
+            n_cal = int(round(0.2 * n_g))
+            train_groups = set(perm[:n_train])
+            cal_groups = set(perm[n_train : n_train + n_cal])
+            for i, g in enumerate(groups):
+                if g in train_groups:
+                    splits["train"].append(i)
+                elif g in cal_groups:
+                    splits["calibration"].append(i)
+                else:
+                    splits["test"].append(i)
+        else:
+            for split in REQUIRED_SPLITS:
+                if split not in manifest.splits:
+                    raise ValueError(f"Manifest missing required split {split!r}")
+                split_groups = manifest.splits[split].get("groups", [])
+                for image_id in manifest.splits[split].get("images", []):
+                    idx = len(groups)
+                    group = manifest.image_to_group.get(image_id)
+                    if not group:
+                        group = split_groups[0] if split_groups else f"g{idx:03d}"
+                    groups.append(str(group))
+                    splits[split].append(idx)
+            n = len(groups)
+            if n == 0:
+                raise ValueError("Split manifest contains no images")
         areas = rng.uniform(0.0, 12.0, size=n).astype(float)
         # include exact-boundary samples and severe grades
         anchors = [0.0, 0.05, 0.5, 1.0, 8.0, 10.0, 20.0, 40.0]
-        for i, a in enumerate(anchors):
+        for i, a in enumerate(anchors[:n]):
             areas[i] = a
-        groups = [f"g{i // 5:03d}" for i in range(n)]
-        unique_groups = sorted(set(groups))
-        perm_rng = np.random.default_rng(seed * 7919 + 3)
-        perm = list(perm_rng.permutation(unique_groups))
-        n_g = len(unique_groups)
-        n_train = int(round(0.6 * n_g))
-        n_cal = int(round(0.2 * n_g))
-        train_groups = set(perm[:n_train])
-        cal_groups = set(perm[n_train : n_train + n_cal])
-        test_groups = set(perm[n_train + n_cal :])
-        splits: dict[str, list[int]] = {"train": [], "calibration": [], "test": []}
-        for i, g in enumerate(groups):
-            if g in train_groups:
-                splits["train"].append(i)
-            elif g in cal_groups:
-                splits["calibration"].append(i)
-            else:
-                splits["test"].append(i)
         true_grades = np.array([_grade(float(a)) for a in areas], dtype=int)
         sample_noise = np.random.default_rng(seed * 31 + 99).standard_normal(n) * 0.08
         return {
@@ -194,6 +240,10 @@ class Runner:
     def run(self) -> dict[str, Any]:
         cfg = self.config
         cfg_hash = cfg.config_hash()
+        manifest = self._load_split_manifest()
+        if manifest is not None:
+            # FR-S-3: leakage assertions run before any training.
+            run_leakage_suite(manifest)
         state = self._load_state()
         if state is None:
             state = self._init_run()

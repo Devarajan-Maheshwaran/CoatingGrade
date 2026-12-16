@@ -1,6 +1,8 @@
 """Leakage assertions.  Fail loudly before any training."""
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
@@ -42,11 +44,19 @@ def assert_no_group_overlap(manifest: SplitManifest) -> None:
                 )
             image_seen[img] = split
 
+    # image_to_group consistency when present
+    for img, group in manifest.image_to_group.items():
+        if img in image_seen and group in seen and seen[group] != image_seen[img]:
+            raise LeakageError(
+                f"Image {img!r} is in split {image_seen[img]!r} but its group "
+                f"{group!r} is in split {seen[group]!r}"
+            )
+
 
 def _image_to_array(image: Any) -> np.ndarray:
     if isinstance(image, np.ndarray):
         arr = image
-    elif isinstance(image, str):
+    elif isinstance(image, (str, Path)):
         try:
             from PIL import Image  # type: ignore
 
@@ -106,7 +116,7 @@ def assert_no_phash_duplicates(
         return
     split_of_image: dict[str, str] = {}
     for split in REQUIRED_SPLITS:
-        for img in manifest.splits[split].get("images", []):
+        for img in manifest.splits.get(split, {}).get("images", []):
             split_of_image[img] = split
 
     hashes: list[tuple[str, str, int]] = []
@@ -138,42 +148,105 @@ def assert_no_phash_duplicates(
                 )
 
 
+_AUG_NAME_RE = re.compile(
+    r"(?i)(?:^|[_\-.])aug(?:ment(?:ed)?)?[_\-.0-9]*$"
+)
+
+
+def _aug_base(name: str) -> tuple[str, bool]:
+    """Return (base stem, has_aug_marker) for an image identifier."""
+    stem = Path(str(name)).stem.lower()
+    base = _AUG_NAME_RE.sub("", stem).strip("_-.")
+    return (base or stem), (base != stem)
+
+
+def _identifiers(sample: Any, fallback: str) -> set[str]:
+    ids: set[str] = set()
+    sid = str(getattr(sample, "sample_id", "") or fallback)
+    if sid:
+        ids.add(sid)
+        ids.add(Path(sid).name)
+        ids.add(Path(sid).stem)
+    image = getattr(sample, "image", None)
+    if isinstance(image, (str, Path)):
+        ids.add(Path(image).name)
+        ids.add(Path(image).stem)
+    return {x for x in ids if x}
+
+
 def assert_no_augmented_variants(
     manifest: SplitManifest,
     samples: Iterable[Any] | dict[str, Any] | None = None,
 ) -> None:
     split_of_image: dict[str, str] = {}
+    stem_split: dict[str, str] = {}
     for split in REQUIRED_SPLITS:
-        for img in manifest.splits[split].get("images", []):
+        for img in manifest.splits.get(split, {}).get("images", []):
             split_of_image[img] = split
+            stem = Path(str(img)).stem.lower()
+            stem_split[stem] = split
+            base, _ = _aug_base(str(img))
+            stem_split.setdefault(base, split)
 
     items = _sample_list(samples)
     if items:
-        # Look for augmented_of / original_id links; originals and variants must share a split.
-        split_by_id = {str(getattr(s, "sample_id", "")): split_of_image.get(str(getattr(s, "sample_id", ""))) for s in items}
+        # Map every sample identifier (id, filename, stem) to its split.
+        ident_split: dict[str, str] = {}
+        for i, s in enumerate(items):
+            sid = str(getattr(s, "sample_id", "") or f"sample_{i}")
+            split = split_of_image.get(sid)
+            if split is None:
+                continue
+            for ident in _identifiers(s, sid):
+                ident_split[ident] = split
+                base, _ = _aug_base(ident)
+                ident_split.setdefault(base, split)
+
         for i, s in enumerate(items):
             meta = getattr(s, "meta", {}) or {}
-            augmented_of = meta.get("augmented_of") or meta.get("original_id")
-            if not augmented_of:
-                continue
             sid = str(getattr(s, "sample_id", "") or f"sample_{i}")
-            sp = split_of_image.get(sid) or split_by_id.get(sid)
-            orig_split = split_of_image.get(str(augmented_of)) or split_by_id.get(str(augmented_of))
-            if sp is not None and orig_split is not None and sp != orig_split:
-                raise LeakageError(
-                    f"Augmented variant {sid!r} ({sp}) straddles split with original "
-                    f"{augmented_of!r} ({orig_split})"
-                )
+            sp = split_of_image.get(sid)
+            augmented_of = meta.get("augmented_of") or meta.get("original_id") or meta.get("base_id")
+            is_aug = bool(meta.get("augmented")) or augmented_of is not None
+            if not is_aug:
+                continue
+            if sp is None:
+                continue
+            if augmented_of is not None:
+                orig_key = str(augmented_of)
+                orig_split = ident_split.get(orig_key)
+                if orig_split is None:
+                    orig_split = stem_split.get(Path(orig_key).stem.lower())
+                if orig_split is None:
+                    base, _ = _aug_base(orig_key)
+                    orig_split = ident_split.get(base) or stem_split.get(base)
+                if orig_split is not None and orig_split != sp:
+                    raise LeakageError(
+                        f"Augmented variant {sid!r} ({sp}) straddles split with original "
+                        f"{augmented_of!r} ({orig_split})"
+                    )
+            else:
+                base, _ = _aug_base(sid)
+                other_split = ident_split.get(base) or stem_split.get(base)
+                if other_split is not None and other_split != sp:
+                    raise LeakageError(
+                        f"Augmented variant {sid!r} ({sp}) straddles split with base "
+                        f"{base!r} ({other_split})"
+                    )
         return
 
     # fallback: inspect image names for augmented markers and shared base ids
-    bases: dict[str, set[str]] = {}
+    all_bases: dict[str, set[str]] = {}
     for img, split in split_of_image.items():
-        name = img.lower()
-        if "aug" in name:
-            base = name.split("aug")[0].rstrip("_-/.")
-            bases.setdefault(base, set()).add(split)
-    for base, split_set in bases.items():
+        base, has_aug = _aug_base(str(img))
+        if has_aug:
+            all_bases.setdefault(base, set()).add(split)
+    for img, split in split_of_image.items():
+        stem = Path(str(img)).stem.lower()
+        base, _ = _aug_base(str(img))
+        if base in all_bases and not _aug_base(str(img))[1]:
+            all_bases.setdefault(base, set()).add(split)
+    for base, split_set in all_bases.items():
         if len(split_set) > 1:
             raise LeakageError(
                 f"Augmented variants of {base!r} straddle splits: {sorted(split_set)}"

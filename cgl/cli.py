@@ -14,10 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from cgl import __version__
+from cgl.data.errors import DatasetNotAvailable
 from cgl.data.registry import (
     REGISTRY,
+    default_data_root,
     get_dataset,
     list_datasets,
+    write_datasheet,
     write_registry_entry,
 )
 from cgl.grade import thresholds as T
@@ -71,7 +74,7 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     print(f"vram: {vram} (config validation enforces <= {MAX_VRAM_GB} GB)")
     cache = Path("artifacts/cache")
     print(f"dataset cache: {cache.resolve()} exists={cache.exists()}")
-    print("registry: " + ", ".join(f"{e.id}(checksum={'set' if e.checksum else 'unverified'})" for e in list_datasets()))
+    print("registry: " + ", ".join(f"{e.id}(sha256={'set' if e.sha256 else 'unverified-on-download'})" for e in list_datasets()))
     edition = T.ISO_RI_EDITION
     print(f"standards edition: ISO 4628-3 edition={edition} table={T.ISO_RI_TABLE} method=Method 1/2")
     if edition == "provisional" or T.PROVISIONAL:
@@ -87,57 +90,73 @@ def _cmd_data_register(args: argparse.Namespace) -> int:
     entry = get_dataset(args.name)
     out = args.out or f"artifacts/registry/{entry.id}.json"
     path = write_registry_entry(entry.id, out, file_path=args.file)
-    print(json.dumps({"registered": entry.id, "entry_path": str(path), "checksum": entry.checksum}, indent=2))
-    if entry.checksum is None:
-        print("checksum: null — verify on download; cached file checksum recorded when --file is given.")
+    print(json.dumps({"registered": entry.id, "entry_path": str(path), "sha256": entry.sha256}, indent=2))
+    if entry.sha256 is None:
+        print("sha256: null — not published by source; compute on download and register with --file.")
+    return 0
+
+
+def _cmd_data_datasheet(args: argparse.Namespace) -> int:
+    names = args.name or []
+    if args.all or not names:
+        entries = list_datasets()
+        out_root = Path(args.out) if args.out else Path("datasheets")
+        written = [write_datasheet(e.id, out_root / e.id / "datasheet.md") for e in entries]
+        for p in written:
+            print(f"datasheet written: {p}")
+        return 0
+    out_arg = Path(args.out) if args.out else None
+    for name in names:
+        entry = get_dataset(name)
+        if out_arg is None:
+            out: Path | None = None
+        elif len(names) == 1 and out_arg.suffix.lower() == ".md":
+            out = out_arg
+        else:
+            out = out_arg / entry.id / "datasheet.md"
+        path = write_datasheet(entry.id, out)
+        print(f"datasheet written: {path}")
     return 0
 
 
 def _samples_for_split(config: RunConfig) -> tuple[list[Sample], list[str]]:
-    notes: list[str] = []
-    samples: list[Sample] = []
-    if config.data_root and Path(config.data_root).exists():
-        try:
-            if config.dataset == "vt":
-                from cgl.data.loaders.vt import load_vt
+    """Load real samples.  Never creates synthetic/mock dataset content."""
+    root = Path(config.data_root) if config.data_root else default_data_root(config.dataset)
+    if config.dataset == "vt":
+        from cgl.data.loaders.vt import load_vt
 
-                samples = load_vt(config.data_root)
-            elif config.dataset == "zhoushan":
-                from cgl.data.loaders.zhoushan import load_zhoushan
+        samples = load_vt(root)
+    elif config.dataset == "zhoushan":
+        from cgl.data.loaders.zhoushan import load_zhoushan
 
-                samples = load_zhoushan(config.data_root)
-            elif config.dataset == "icd4":
-                from cgl.data.loaders.icd4 import load_icd4
-
-                samples = load_icd4(config.data_root)
-            notes.append(f"loaded {len(samples)} samples from {config.data_root}")
-        except Exception as exc:
-            notes.append(f"loader failed ({exc}); falling back to scaffold samples")
-            samples = []
-    if not samples:
-        n_groups = 30
-        per_group = 5
-        for g in range(n_groups):
-            for j in range(per_group):
-                samples.append(
-                    Sample(
-                        image=None,
-                        group_id=f"{config.dataset}_g{g:03d}",
-                        dataset_id=config.dataset,
-                        sample_id=f"{config.dataset}_g{g:03d}_{j:02d}",
-                        meta={"synthetic": True},
-                    )
-                )
-        notes.append(
-            "SYNTHETIC scaffold manifest (no local dataset found). "
-            "Re-run with data_root populated for real group ids."
+        samples = load_zhoushan(
+            root,
+            allow_augmented=config.allow_augmented,
+            context=config.loader_context,
         )
+    elif config.dataset == "icd4":
+        from cgl.data.loaders.icd4 import load_icd4
+
+        samples = load_icd4(root)
+    else:
+        # qualitative-only datasets (e.g. mavecodd) are rejected by RunConfig.
+        raise ValueError(f"Dataset {config.dataset!r} is not loadable for splits")
+    entry = get_dataset(config.dataset)
+    notes = [f"loaded {len(samples)} samples from {root}"]
+    if entry.split_correction:
+        notes.append(f"SPLIT CORRECTION: {entry.split_correction}")
+    if entry.published_split:
+        notes.append(f"published_split: {entry.published_split}")
     return samples, notes
 
 
 def _cmd_splits_make(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
-    samples, notes = _samples_for_split(cfg)
+    try:
+        samples, notes = _samples_for_split(cfg)
+    except DatasetNotAvailable as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     manifest = make_group_split(
         samples,
         ratios=(0.6, 0.2, 0.2),
@@ -155,6 +174,9 @@ def _cmd_splits_make(args: argparse.Namespace) -> int:
                 "manifest_hash": manifest.hash(),
                 "dataset": cfg.dataset,
                 "seed": cfg.seed,
+                "effective_n": manifest.effective_n,
+                "effective_n_unit": "group",
+                "effective_n_by_split": manifest.effective_n_by_split,
                 "groups": {k: len(v["groups"]) for k, v in manifest.splits.items()},
                 "images": {k: len(v["images"]) for k, v in manifest.splits.items()},
                 "leakage_assertions": "passed",
@@ -300,7 +322,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"cgl {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("doctor", help="check env, GPU, VRAM, dataset cache, standards edition")
+    doctor = sub.add_parser("doctor", help="check env, GPU, VRAM, dataset cache, standards edition")
+    doctor.set_defaults(func=_cmd_doctor)
 
     data = sub.add_parser("data", help="dataset registry commands")
     data_sub = data.add_subparsers(dest="data_cmd", required=True)
@@ -309,6 +332,11 @@ def build_parser() -> argparse.ArgumentParser:
     reg.add_argument("--file", default=None, help="local file to checksum-verify")
     reg.add_argument("--out", default=None, help="registry entry JSON output path")
     reg.set_defaults(func=_cmd_data_register)
+    ds = data_sub.add_parser("datasheet", help="generate datasheet.md from registry fields")
+    ds.add_argument("name", nargs="*", choices=sorted(REGISTRY))
+    ds.add_argument("--all", action="store_true", help="write datasheets for every dataset")
+    ds.add_argument("--out", default=None, help="output file or directory")
+    ds.set_defaults(func=_cmd_data_datasheet)
 
     splits = sub.add_parser("splits", help="split manifest commands")
     splits_sub = splits.add_subparsers(dest="splits_cmd", required=True)

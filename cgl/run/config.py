@@ -161,6 +161,7 @@ class RunConfig(BaseModel):
     resolution: int = Field(default=512, ge=1)
     estimated_vram_gb: float = Field(default=6.5, gt=0)
     context: Literal["local", "colab", "kaggle"] = "local"
+    loader_context: Literal["train", "eval", "calibration"] = "train"
     tuning_budget: TuningBudget = Field(default_factory=TuningBudget)
     conformal: ConformalConfig = Field(default_factory=ConformalConfig)
     artifact_store: ArtifactStoreConfig = Field(default_factory=ArtifactStoreConfig)
@@ -202,13 +203,14 @@ class RunConfig(BaseModel):
 
     @model_validator(mode="after")
     def _context_rules(self) -> "RunConfig":
-        if self.dataset == "zhoushan" and self.allow_augmented:
+        if self.dataset == "zhoushan" and self.allow_augmented and self.loader_context in {
+            "eval",
+            "calibration",
+        }:
             raise ValueError(
-                "Zhoushan allow_augmented=true is refused: augmented variants may never "
-                "be used in training/eval runs."
+                "Zhoushan allow_augmented=true is refused in eval/calibration contexts; "
+                "use unaugmented images only."
             )
-        if self.dataset == "zhoushan" and self.context == "eval" and self.allow_augmented:  # pragma: no cover
-            raise ValueError("Zhoushan augmented access raises in eval contexts")
         return self
 
     def canonical_dict(self) -> dict[str, Any]:
