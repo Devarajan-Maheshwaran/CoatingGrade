@@ -64,6 +64,22 @@ python scripts/demo_conformal_shift.py
 
 It reports both outcomes: empirical risk below alpha on the exchangeable test split, and higher risk on the deliberately shifted test split.
 
+## Metrics, RQ1 and report (M5)
+
+- Detection metrics: mIoU, Dice, pixel precision/recall, FNR@FPR (r = 0.01, 0.05).
+- Grading metrics: MAE, quadratic weighted kappa, within +/-1, under-grading rate, severe-miss rate, and a boundary-adjacent split.
+- Agreement metrics: Fleiss' kappa, Krippendorff's alpha, pairwise QWK.
+- Group bootstrap resamples groups (B = 2000) and reports 2.5/97.5 percentiles.
+- RQ1 (`cgl.metrics.rank.rq1_analysis`) reports Spearman rho and Kendall tau with bootstrap CI plus leave-one-model-out rows. A bare rho is refused.
+- Per-sample predictions (`runs/<run_id>/predictions.jsonl`) include saved masks and grades so metrics can be recomputed without model inference (`cgl.report.recompute`).
+- `cgl report --runs <ids>` writes six tables under `tables/`, `companion.json` with run_id/seed_count per cell, and `summary.txt` stating what FAILED.
+
+Seeded null RQ1 experiment (identical-quality models, rho near zero):
+
+```bash
+python scripts/demo_m5_null_rank.py
+```
+
 ## Datasheets
 
 Generate a `datasheet.md` from registry fields for one dataset or all datasets:

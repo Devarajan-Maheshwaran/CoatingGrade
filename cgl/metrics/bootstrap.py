@@ -80,3 +80,15 @@ def group_bootstrap(
         B=int(B),
         alpha=float(alpha),
     )
+
+
+def percentile_interval(
+    samples: Sequence[float], *, alpha: float = 0.05
+) -> tuple[float, float]:
+    """2.5/97.5 percentiles by default (alpha=0.05)."""
+    arr = np.asarray(samples, dtype=float)
+    if arr.size == 0:
+        raise ValueError("samples must be non-empty")
+    low = float(np.percentile(arr, 100.0 * alpha / 2.0))
+    high = float(np.percentile(arr, 100.0 * (1.0 - alpha / 2.0)))
+    return low, high

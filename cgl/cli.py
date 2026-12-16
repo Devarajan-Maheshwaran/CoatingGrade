@@ -28,11 +28,14 @@ from cgl.report.provenance_ledger import (
     build_provenance_ledger,
     require_acknowledge_provisional,
 )
+from cgl.report.recompute import recompute_run_metrics
+from cgl.report.summary import render_summary, write_report_artifacts
 from cgl.report.tables import build_report
 from cgl.run.artifact_store import LocalArtifactStore, make_artifact_store
 from cgl.run.config import (
     DEFAULT_GPU_BUDGET_HOURS,
     MAX_VRAM_GB,
+    MatrixSpec,
     RunConfig,
     load_config,
     load_matrix_spec,
@@ -260,16 +263,34 @@ def _cmd_report(args: argparse.Namespace) -> int:
     store = LocalArtifactStore(root)
     records: list[dict[str, Any]] = []
     acknowledged = bool(args.acknowledge_provisional)
+    matrix_spec: MatrixSpec | None = None
     for rid in run_ids:
         if not store.exists(f"runs/{rid}/metrics.json"):
             print(f"ERROR: metrics not found for run {rid!r}", file=sys.stderr)
             return 1
         rec = store.get_json(f"runs/{rid}/metrics.json")
+        # Recompute missing metrics from persisted predictions when available.
+        if store.exists(f"runs/{rid}/predictions.jsonl") and (
+            not rec.get("detection") or not rec.get("grading")
+        ):
+            try:
+                recomp = recompute_run_metrics(store, rid)
+                for key in ("detection", "grading", "grading_boundary_split", "conformal"):
+                    if key not in rec or rec.get(key) is None:
+                        rec[key] = recomp.get(key)
+                rec["recomputed_from_predictions"] = True
+            except Exception:
+                pass
         records.append(rec)
         cfg_path = f"runs/{rid}/config.json"
         if store.exists(cfg_path):
             cfg = store.get_json(cfg_path)
             acknowledged = acknowledged or bool(cfg.get("acknowledge_provisional", False))
+            if matrix_spec is None and isinstance(cfg.get("matrix"), dict):
+                try:
+                    matrix_spec = MatrixSpec.model_validate(cfg["matrix"])
+                except Exception:
+                    matrix_spec = None
     ledger = build_provenance_ledger(records)
     if ledger.has_provisional and not acknowledged:
         print(
@@ -279,11 +300,14 @@ def _cmd_report(args: argparse.Namespace) -> int:
         )
         return 1
     require_acknowledge_provisional(ledger, acknowledged)
-    report = build_report(records)
+    report = build_report(records, matrix_spec=matrix_spec)
     out = args.out or "artifacts/report/report.json"
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
-    Path(out).write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+    artifacts = write_report_artifacts(report, out)
+    summary_text = render_summary(report)
     print(f"report written: {out}")
+    print(f"tables dir: {artifacts['tables_dir']}")
+    print(f"companion: {artifacts['companion']}")
+    print(f"summary: {artifacts['summary']}")
     print(
         json.dumps(
             {
@@ -292,10 +316,12 @@ def _cmd_report(args: argparse.Namespace) -> int:
                 "track_b_disclaimer": report["track_b"]["disclaimer"],
                 "track_b_reproduced": report["track_b"]["reproduced"],
                 "provisional_warning": ledger.has_provisional,
+                "summary_path": artifacts["summary"],
             },
             indent=2,
         )
     )
+    print(summary_text)
     if ledger.has_provisional:
         print("WARNING: PROVISIONAL thresholds acknowledged; keep warning visible in every artifact and UI.")
     return 0

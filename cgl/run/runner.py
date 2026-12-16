@@ -507,6 +507,10 @@ class Runner:
                     "lower": int(lowers[j]),
                     "upper": int(uppers[j]),
                     "boundary_flagged": bool(flags[j]),
+                    "true_mask": true_masks[j].ravel().astype(int).tolist(),
+                    "pred_mask": pred_masks[j].ravel().astype(int).tolist(),
+                    "seed_count": 1,
+                    "shift": cfg.shift,
                 }
             )
         self.store.put_bytes(

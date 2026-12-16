@@ -5,6 +5,8 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from cgl.grade.mapper import is_boundary_adjacent
+
 
 def _arrays(y_true: Sequence[int], y_pred: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
     yt = np.asarray(y_true, dtype=float)
@@ -114,21 +116,64 @@ def boundary_split(
     def _safe(a: np.ndarray, b: np.ndarray) -> float:
         return float(np.mean(np.abs(a - b))) if a.size else float("nan")
     non_boundary = ~flags
+    including = {
+        "n": int(yt.size),
+        "mae": _safe(yt, yp),
+        "within_1": float(np.mean(np.abs(yt - yp) <= 1.0)),
+        "qwk": qwk(yt.astype(int), yp.astype(int)),
+    }
+    excluding = {
+        "n": int(non_boundary.sum()),
+        "mae": _safe(yt[non_boundary], yp[non_boundary]),
+        "within_1": float(np.mean(np.abs(yt[non_boundary] - yp[non_boundary]) <= 1.0))
+        if non_boundary.any()
+        else float("nan"),
+        "qwk": qwk(yt[non_boundary].astype(int), yp[non_boundary].astype(int))
+        if non_boundary.any()
+        else float("nan"),
+    }
+    boundary_only = {
+        "n": int(flags.sum()),
+        "mae": _safe(yt[flags], yp[flags]),
+        "within_1": float(np.mean(np.abs(yt[flags] - yp[flags]) <= 1.0))
+        if flags.any()
+        else float("nan"),
+        "qwk": qwk(yt[flags].astype(int), yp[flags].astype(int))
+        if flags.any()
+        else float("nan"),
+    }
     return {
-        "all": {
-            "n": int(yt.size),
-            "mae": _safe(yt, yp),
-            "within_1": float(np.mean(np.abs(yt - yp) <= 1.0)),
-        },
-        "excluding_boundary": {
-            "n": int(non_boundary.sum()),
-            "mae": _safe(yt[non_boundary], yp[non_boundary]),
-            "within_1": float(np.mean(np.abs(yt[non_boundary] - yp[non_boundary]) <= 1.0)) if non_boundary.any() else float("nan"),
-        },
-        "boundary_only": {
-            "n": int(flags.sum()),
-            "mae": _safe(yt[flags], yp[flags]),
-            "within_1": float(np.mean(np.abs(yt[flags] - yp[flags]) <= 1.0)) if flags.any() else float("nan"),
-        },
+        "all": including,
+        "including_boundary": including,
+        "excluding_boundary": excluding,
+        "boundary_only": boundary_only,
         "boundary_fraction": float(flags.mean()),
     }
+
+
+def boundary_adjacent_flags(
+    areas_pct: Sequence[float],
+    *,
+    thresholds: tuple[float, ...] | None = None,
+    relative_tolerance: float = 0.20,
+) -> list[bool]:
+    """Classify area-% samples as threshold-adjacent (default +/-20 % band)."""
+    kwargs: dict[str, Any] = {"relative_tolerance": relative_tolerance}
+    if thresholds is not None:
+        kwargs["thresholds"] = tuple(float(t) for t in thresholds)
+    return [bool(is_boundary_adjacent(float(a), **kwargs)) for a in areas_pct]
+
+
+def boundary_adjacent_split(
+    y_true: Sequence[int],
+    y_pred: Sequence[int],
+    areas_pct: Sequence[float],
+    *,
+    thresholds: tuple[float, ...] | None = None,
+    relative_tolerance: float = 0.20,
+) -> dict[str, Any]:
+    """Boundary-adjacent split computed directly from area percentages."""
+    flags = boundary_adjacent_flags(
+        areas_pct, thresholds=thresholds, relative_tolerance=relative_tolerance
+    )
+    return boundary_split(y_true, y_pred, flags)

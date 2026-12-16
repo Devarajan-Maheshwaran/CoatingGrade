@@ -1,0 +1,33 @@
+# Static, versioned Track B vendor context table.
+# These are self-reported vendor claims. They are unverified and never reproduced.
+version: 1
+schema:
+  - vendor
+  - product
+  - claim_text
+  - claimed_metric
+  - claimed_dataset
+  - conditions
+  - source_url
+  - date_accessed
+  - reproduced
+disclaimer: "Vendor figures are self-reported, unverified, from incomparable conditions. Not a comparison."
+rows:
+  - vendor: "Vendor A (placeholder — replace with sourced claim)"
+    product: "Coating inspection CV product"
+    claim_text: "Self-reported corrosion detection accuracy"
+    claimed_metric: "self-reported accuracy (not reproducible)"
+    claimed_dataset: "undisclosed"
+    conditions: "undisclosed"
+    source_url: "https://example.invalid/vendor-a"
+    date_accessed: "2026-12-16"
+    reproduced: false
+  - vendor: "Vendor B (placeholder — replace with sourced claim)"
+    product: "Coating condition grading product"
+    claim_text: "Self-reported grade agreement"
+    claimed_metric: "self-reported agreement (not reproducible)"
+    claimed_dataset: "undisclosed"
+    conditions: "undisclosed"
+    source_url: "https://example.invalid/vendor-b"
+    date_accessed: "2026-12-16"
+    reproduced: false
