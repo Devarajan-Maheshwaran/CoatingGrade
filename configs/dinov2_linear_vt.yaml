@@ -1,0 +1,29 @@
+run_id: null
+experiment: dinov2_linear_vt
+dataset: vt
+# CPU uses the deterministic tiny subset; on GPU the full configured split is used.
+# When real VT data and a manifest are available, set split_manifest and data_root.
+split_manifest: null
+data_root: null
+model: frozen_dinov2_vit_s14_linear   # MUST_BEAT baseline
+seed: 0
+resolution: 512
+eval_resolution: 512
+estimated_vram_gb: 6.5
+context: local
+cpu_subset: 30
+amp: false
+tuning_budget:
+  trials: 3
+  epochs: 1
+conformal:
+  alpha: 0.5
+  beta: 1.0
+  K: 5
+  loss: indicator
+artifact_store:
+  backend: local
+  root: artifacts/dinov2_linear_vt
+shifts: []
+final: true
+acknowledge_provisional: true

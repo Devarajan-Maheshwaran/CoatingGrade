@@ -159,9 +159,12 @@ class RunConfig(BaseModel):
     model_kwargs: dict[str, Any] = Field(default_factory=dict)
     seed: int = 0
     resolution: int = Field(default=512, ge=1)
+    eval_resolution: int | None = Field(default=None, ge=1)
     estimated_vram_gb: float = Field(default=6.5, gt=0)
     context: Literal["local", "colab", "kaggle"] = "local"
     loader_context: Literal["train", "eval", "calibration"] = "train"
+    amp: bool = False
+    cpu_subset: int | None = Field(default=None, ge=1)
     tuning_budget: TuningBudget = Field(default_factory=TuningBudget)
     conformal: ConformalConfig = Field(default_factory=ConformalConfig)
     artifact_store: ArtifactStoreConfig = Field(default_factory=ArtifactStoreConfig)
@@ -198,6 +201,15 @@ class RunConfig(BaseModel):
             raise ValueError(
                 f"estimated_vram_gb={self.estimated_vram_gb} exceeds the {MAX_VRAM_GB} GB "
                 "budget (NFR-C-3): config must fail at validation, not at OOM."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _resolution_rules(self) -> "RunConfig":
+        if self.eval_resolution is not None and int(self.eval_resolution) != int(self.resolution):
+            raise ValueError(
+                "eval_resolution must equal resolution (fixed crop protocol; "
+                "no test-time image shrinking is allowed, NFR-A-1)."
             )
         return self
 

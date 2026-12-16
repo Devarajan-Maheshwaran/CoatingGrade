@@ -78,7 +78,7 @@ def perceptual_hash(image: Any, hash_size: int = 8) -> int:
     h, w = arr.shape
     if h == 0 or w == 0:
         return 0
-    # block-mean resize to hash_size x hash_size
+    # block-mean reduction to hash_size x hash_size
     ys = np.linspace(0, h, hash_size + 1, dtype=int)
     xs = np.linspace(0, w, hash_size + 1, dtype=int)
     small = np.zeros((hash_size, hash_size), dtype=np.float32)

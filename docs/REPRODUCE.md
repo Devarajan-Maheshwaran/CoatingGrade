@@ -45,6 +45,15 @@ group resolution order is:
 notes and records effective n as **GROUP count** (`effective_n`, plus
 `effective_n_by_split` and per-split `n_groups`), never as image count.
 
+## Models (M2)
+
+- All model adapters implement one `Segmenter` interface: `predict`, `predict_batch`, `probs`.
+- Frozen DINOv2 ViT-S/14 with linear or UperNet head is the `MUST_BEAT` baseline.
+- Equal-budget tuning: every model gets the same `tuning_budget.trials` and `tuning_budget.epochs` cap.
+- Fixed resolution: `resolution` and `eval_resolution` must match (512 crops in shipped configs). No test-time image shrinking is allowed.
+- AMP parity: each run logs FP16-vs-FP32 `max_prob_diff` and `metric_delta` in `metrics.json` and `runs/<run_id>/amp_parity.json`.
+- CPU quick run: `cgl run --config configs/dinov2_linear_vt.yaml`.
+
 ## Datasheets
 
 Generate a `datasheet.md` from registry fields for one dataset or all datasets:

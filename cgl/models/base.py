@@ -2,11 +2,28 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
 Mask = np.ndarray
+
+
+@dataclass
+class Distribution:
+    """Optional distribution over masks returned by a Segmenter."""
+
+    samples: list[Mask] = field(default_factory=list)
+    probability: np.ndarray | None = None
+
+    @property
+    def mean_mask(self) -> Mask:
+        if not self.samples:
+            if self.probability is None:
+                return np.zeros((0, 0), dtype=np.uint8)
+            return (self.probability >= 0.5).astype(np.uint8)
+        return (np.mean(np.stack(self.samples, axis=0), axis=0) >= 0.5).astype(np.uint8)
 
 
 class Segmenter(ABC):
@@ -18,12 +35,15 @@ class Segmenter(ABC):
     estimated_vram_gb: float = 0.0
     backbone_name: str = "stub"
     resolution: int = 512
+    frozen_backbone: bool = True
 
     @abstractmethod
     def predict(self, image: Any) -> Mask:
         """Return a binary mask for one image."""
 
     def predict_batch(self, images: list[Any]) -> list[Mask]:
+        if isinstance(images, np.ndarray) and images.ndim >= 2:
+            return [self.predict(im) for im in images]
         return [self.predict(im) for im in images]
 
     def probs(self, image: Any) -> np.ndarray:
@@ -31,15 +51,25 @@ class Segmenter(ABC):
         m = np.asarray(self.predict(image)).astype(np.float32)
         return np.clip(m, 0.0, 1.0)
 
+    def probs_batch(self, images: list[Any]) -> list[np.ndarray]:
+        return [self.probs(im) for im in images]
+
     def stochastic_masks(self, image: Any, k: int = 10, seed: int = 0) -> list[Mask]:
-        """K stochastic masks for grade-distribution conformal.  CPU stub = deterministic copies."""
+        """K deterministic copies for the CPU stub (no extra classifier)."""
         base = self.predict(image)
         return [np.array(base, copy=True) for _ in range(int(k))]
+
+    def predict_distribution(self, image: Any, k: int = 10, seed: int = 0) -> Distribution:
+        samples = self.stochastic_masks(image, k=k, seed=seed)
+        return Distribution(samples=samples, probability=self.probs(image))
 
     def describe(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "must_beat": self.must_beat,
+            "backbone": self.backbone_name,
+            "resolution": int(self.resolution),
+            "frozen_backbone": bool(self.frozen_backbone),
             "tuning_space": self.tuning_space,
             "tuning_trials": self.tuning_trials,
             "max_epochs": self.max_epochs,
@@ -56,11 +86,19 @@ def _to_gray(image: Any) -> np.ndarray:
     return arr
 
 
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    z = np.clip(x, -60.0, 60.0)
+    return (1.0 / (1.0 + np.exp(-z))).astype(np.float32)
+
+
+def _score_map(gray: np.ndarray, offset: float = 0.0) -> np.ndarray:
+    if gray.size == 0 or float(gray.std()) == 0:
+        return np.zeros_like(gray, dtype=np.float32)
+    z = (gray - float(gray.mean())) / (float(gray.std()) + 1e-6)
+    return _sigmoid(z - offset)
+
+
 def _threshold_mask(gray: np.ndarray, offset: float = 0.0) -> np.ndarray:
     if gray.size == 0:
         return np.zeros_like(gray, dtype=bool)
-    mean = float(gray.mean())
-    std = float(gray.std())
-    if std == 0:
-        return np.zeros_like(gray, dtype=bool)
-    return gray > (mean + offset * std)
+    return _score_map(gray, offset) > 0.5

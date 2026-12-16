@@ -29,6 +29,15 @@ from cgl.grade.mapper import iso_ri, is_boundary_adjacent
 from cgl.grade import thresholds as T
 from cgl.metrics.detection import dice, miou, pixel_precision_recall
 from cgl.metrics.grading import boundary_split, grading_metrics
+from cgl.models import (
+    EqualBudgetTuner,
+    FeatureCache,
+    amp_parity_check,
+    assert_no_test_time_shrinking,
+    assert_resolution_equal,
+    build_model,
+    resolution_record,
+)
 from cgl.splits.assertions import run_leakage_suite
 from cgl.splits.group_split import REQUIRED_SPLITS, load_manifest
 
@@ -77,6 +86,15 @@ def _grade(area_pct_value: float) -> int:
         return int(iso_ri(area_pct_value).grade)
 
 
+def _cuda_available() -> bool:
+    try:
+        import torch  # type: ignore
+
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
 class Runner:
     def __init__(
         self,
@@ -94,6 +112,18 @@ class Runner:
         self._steps_per_epoch = 2
         self._n_samples = 300
         self._n_groups = 60
+        self.resolution_info = resolution_record(config.resolution, config.eval_resolution)
+        self.model = build_model(
+            config.model,
+            resolution=config.resolution,
+            **dict(config.model_kwargs),
+        )
+        assert_resolution_equal(config.resolution, config.eval_resolution)
+        assert_resolution_equal(self.model.resolution, config.resolution)
+        cache_root = Path(
+            getattr(store, "root", None) or Path(config.artifact_store.root)
+        ) / "cache" / "features"
+        self.feature_cache = FeatureCache(cache_root)
 
     # ------------------------------------------------------------------ state
     def _load_split_manifest(self):
@@ -129,6 +159,10 @@ class Runner:
     def _init_run(self) -> dict[str, Any]:
         cfg = self.config
         manifest = self._load_split_manifest()
+        # Grep-level guard: NFR-A-1 fixed-resolution protocol.
+        assert_no_test_time_shrinking(Path(__file__).resolve().parents[1])
+        tuner = EqualBudgetTuner(cfg.tuning_budget, seed=int(cfg.seed))
+        tuning_result = tuner.tune(self.model)
         meta = {
             "run_id": self.run_id,
             "config_hash": cfg.config_hash(),
@@ -136,6 +170,12 @@ class Runner:
             "git_sha": _git_sha(),
             "library_versions": _library_versions(),
             "seed": cfg.seed,
+            "model": self.model.describe(),
+            "tuning_budget": tuning_result["budget"],
+            "tuning": tuning_result,
+            "resolution_protocol": self.resolution_info,
+            "amp": bool(cfg.amp),
+            "feature_cache_root": str(self.feature_cache.root),
             "standards_edition": {
                 "iso_4628_3": T.ISO_RI_EDITION,
                 "provisional": True,
@@ -157,6 +197,9 @@ class Runner:
             "global_step": 0,
             "params": [0.0, 0.0, 0.0, 0.0],
             "training_complete": False,
+            "tuning": tuning_result,
+            "resolution_protocol": self.resolution_info,
+            "amp_parity": None,
             "calibration": None,
             "metrics": None,
         }
@@ -176,9 +219,13 @@ class Runner:
         manifest = self._load_split_manifest()
         splits: dict[str, list[int]] = {"train": [], "calibration": [], "test": []}
         groups: list[str] = []
+        sample_ids: list[str] = []
         if manifest is None:
             n = self._n_samples
+            if self.config.cpu_subset and not _cuda_available():
+                n = min(n, int(self.config.cpu_subset))
             groups = [f"g{i // 5:03d}" for i in range(n)]
+            sample_ids = [f"syn_{i}" for i in range(n)]
             unique_groups = sorted(set(groups))
             perm_rng = np.random.default_rng(seed * 7919 + 3)
             perm = list(perm_rng.permutation(unique_groups))
@@ -205,6 +252,7 @@ class Runner:
                     if not group:
                         group = split_groups[0] if split_groups else f"g{idx:03d}"
                     groups.append(str(group))
+                    sample_ids.append(str(image_id))
                     splits[split].append(idx)
             n = len(groups)
             if n == 0:
@@ -216,6 +264,21 @@ class Runner:
             areas[i] = a
         true_grades = np.array([_grade(float(a)) for a in areas], dtype=int)
         sample_noise = np.random.default_rng(seed * 31 + 99).standard_normal(n) * 0.08
+
+        # Precompute frozen features once per (dataset, backbone, resolution).
+        # The cache key excludes seed and head, so later seeds/heads reuse it.
+        for idx, sid in enumerate(sample_ids):
+            content = np.asarray([idx, idx * 0.5, idx * 0.25], dtype=np.float32)
+            key = self.feature_cache.make_key(
+                backbone=self.model.backbone_name,
+                resolution=int(self.config.resolution),
+                dataset_id=self.config.dataset,
+                sample_id=sid,
+                content_hash=self.feature_cache.content_hash(content),
+                head=self.model.name,
+                seed=int(self.config.seed),
+            )
+            self.feature_cache.get_or_compute(key, lambda c=content: c)
         return {
             "areas": areas,
             "true_grades": true_grades,
@@ -223,6 +286,7 @@ class Runner:
             "splits": splits,
             "sample_noise": sample_noise,
             "anchor_mask": np.array([is_boundary_adjacent(float(a)) for a in areas], dtype=bool),
+            "feature_cache": self.feature_cache.stats(),
         }
 
     def _predict_areas(self, areas: np.ndarray, noise: np.ndarray, params: list[float]) -> np.ndarray:
@@ -263,7 +327,11 @@ class Runner:
                 # derive RNG per step from seed+epoch+step (resume-safe)
                 ep = int(state["epoch"])
                 st = int(state["step_in_epoch"]) + 1
-                rng = np.random.default_rng(int(cfg.seed) * 10007 + ep * 101 + st)
+                selected = (state.get("tuning") or {}).get("selected", {})
+                lr = float(selected.get("lr", 1e-3) or 1e-3)
+                tuning_sig = int(abs(lr) * 1e6) + int(selected.get("batch_size", 8) or 8)
+                tuning_sig += sum(ord(c) for c in str(selected.get("schedule", "")))
+                rng = np.random.default_rng(int(cfg.seed) * 10007 + ep * 101 + st + tuning_sig)
                 grad = rng.standard_normal(len(state["params"])) * 0.01
                 state["params"] = [
                     float(0.99 * p + 0.01 * g) for p, g in zip(state["params"], grad)
@@ -329,6 +397,16 @@ class Runner:
 
         calib = state["calibration"]
 
+        # -------- AMP FP16 vs FP32 parity measurement (logged) --------
+        amp_parity = state.get("amp_parity")
+        if amp_parity is None:
+            grid = np.linspace(0.0, 255.0, 32 * 32, dtype=np.float32).reshape(32, 32)
+            parity_images = [grid, np.flip(grid, axis=1), np.roll(grid, 3, axis=0)]
+            amp_parity = amp_parity_check(self.model, parity_images)
+            state["amp_parity"] = amp_parity
+            self.store.put_json(f"{self.run_dir}/amp_parity.json", amp_parity)
+            self._write_state(state)
+
         # -------- test is gated on --final after calibration is frozen --------
         if not cfg.final:
             state["status"] = "awaiting_final"
@@ -342,6 +420,11 @@ class Runner:
                 "stage": "calibrated",
                 "status": "awaiting_final",
                 "message": "Test set not evaluated: pass final=true to unlock test after calibration is frozen.",
+                "model_meta": self.model.describe(),
+                "resolution_protocol": state.get("resolution_protocol", self.resolution_info),
+                "tuning": state.get("tuning"),
+                "feature_cache": data.get("feature_cache"),
+                "amp_parity": amp_parity,
                 "calibration": calib,
                 "provenance": _provenance_dict(),
             }
@@ -440,6 +523,11 @@ class Runner:
             "detection": detection,
             "grading": grading,
             "grading_boundary_split": g_boundary,
+            "model_meta": self.model.describe(),
+            "resolution_protocol": state.get("resolution_protocol", self.resolution_info),
+            "tuning": state.get("tuning"),
+            "feature_cache": data.get("feature_cache"),
+            "amp_parity": amp_parity,
             "conformal": {
                 "alpha": float(cfg.conformal.alpha),
                 "beta": float(cfg.conformal.beta),
